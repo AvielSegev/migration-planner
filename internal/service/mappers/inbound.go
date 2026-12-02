@@ -1,12 +1,16 @@
 package mappers
 
 import (
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/kubev2v/migration-planner/api/v1alpha1"
 	svcmodel "github.com/kubev2v/migration-planner/internal/model"
 	"github.com/kubev2v/migration-planner/internal/store/model"
 	"github.com/riverqueue/river/rivertype"
 )
+
+const assessmentTransactionLifetime = 30 * time.Minute
 
 // Label represents a simple key-value pair for form data
 type Label struct {
@@ -234,6 +238,26 @@ func (f *AssessmentCreateForm) ToModel() svcmodel.Assessment {
 		SourceID:          f.SourceID,
 		MainInventory:     f.MainInventory,
 		SubsetInventories: f.SubsetInventories,
+	}
+}
+
+type TransactionCreateForm struct {
+	AssessmentID   uuid.UUID
+	AssessmentName string
+	OrgID          string
+	Username       string
+	Operation      string
+}
+
+func (f *TransactionCreateForm) ToModel() svcmodel.AssessmentTransaction {
+	return svcmodel.AssessmentTransaction{
+		AssessmentID:   f.AssessmentID,
+		AssessmentName: f.AssessmentName,
+		OrgID:          f.OrgID,
+		Username:       f.Username,
+		Operation:      svcmodel.AssessmentTransactionOperation(f.Operation),
+		CreatedAt:      time.Now().UTC(),
+		ExpiresAt:      time.Now().UTC().Add(assessmentTransactionLifetime),
 	}
 }
 

@@ -33,6 +33,7 @@ type RVToolsJobArgs struct {
 	Name          string           `json:"name"`
 	OperationType JobOperationType `json:"op_type"`
 	AssessmentID  uuid.UUID        `json:"assessment_id"`
+	TransactionID *uuid.UUID       `json:"transaction_id,omitempty"`
 	File          string           `json:"file"`
 	OrgID         string           `json:"org_id"`
 	Username      string           `json:"username"`

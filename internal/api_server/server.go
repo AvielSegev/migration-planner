@@ -293,7 +293,7 @@ func (s *Server) Run(ctx context.Context) error {
 		partnerSvc,
 		accountsSvc,
 		enhancementDataSvc,
-	)
+	).WithTransactionService(service.NewAssessmentTransactionService(s.store))
 
 	server.HandlerFromMux(server.NewStrictHandler(h, nil), router)
 	srv := http.Server{Addr: s.cfg.Service.Address, Handler: router}
