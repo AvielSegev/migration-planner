@@ -60,50 +60,89 @@ func (e *EventAssessmentService) GetVcenterInventory(ctx context.Context, assess
 	return e.inner.GetVcenterInventory(ctx, assessmentId, vcenterID)
 }
 
-func (e *EventAssessmentService) CreateAssessment(ctx context.Context, createForm mappers.AssessmentCreateForm) (*svcmodel.Assessment, error) {
-	accountIdentity, err := e.accountsSvc.GetAccountIdentity(ctx, createForm.OrgID)
+func (e *EventAssessmentService) BeginTransaction(ctx context.Context, form mappers.TransactionCreateForm) (svcmodel.AssessmentTransaction, error) {
+	return e.inner.BeginTransaction(ctx, form)
+}
+
+func (e *EventAssessmentService) GetTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) (svcmodel.AssessmentTransaction, error) {
+	return e.inner.GetTransaction(ctx, assessmentID, transactionID)
+}
+
+func (e *EventAssessmentService) ListTransaction(ctx context.Context, filter *service.AssessmentTransactionFilter) ([]svcmodel.AssessmentTransaction, error) {
+	return e.inner.ListTransaction(ctx, filter)
+}
+
+func (e *EventAssessmentService) UpsertTransactionInventory(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory svcmodel.AssessmentInventory) error {
+	return e.inner.UpsertTransactionInventory(ctx, assessmentID, transactionID, inventory)
+}
+
+func (e *EventAssessmentService) RollbackTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+	return e.inner.RollbackTransaction(ctx, assessmentID, transactionID)
+}
+
+func (e *EventAssessmentService) CommitTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+	transaction, err := e.inner.GetTransaction(ctx, assessmentID, transactionID)
 	if err != nil {
-		zap.S().Named("assessment_events_service").Warnf("failed to get account identity %v", err)
+		return err
+	}
+
+	// Committing a create transaction publishes a new assessment; emit the
+	// AssessmentCreated event atomically with the commit (mirrors the legacy
+	// CreateAssessment event path). Updates do not emit a creation event.
+	isCreate := transaction.Operation == svcmodel.AssessmentCreate
+
+	var accountIdentity service.AccountIdentity
+	if isCreate {
+		accountIdentity, err = e.accountsSvc.GetAccountIdentity(ctx, transaction.OrgID)
+		if err != nil {
+			zap.S().Named("assessment_events_service").Warnf("failed to get account identity %v", err)
+		}
 	}
 
 	ctx, err = e.store.NewTransactionContext(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		_, _ = store.Rollback(ctx)
 	}()
 
-	assessment, err := e.inner.CreateAssessment(ctx, createForm)
-	if err != nil {
-		return nil, err
+	if err := e.inner.CommitTransaction(ctx, assessmentID, transactionID); err != nil {
+		return err
 	}
 
-	payload := events.NewAssessmentCreatedPayload(events.AssessmentData{
-		ID:            assessment.ID.String(),
-		MainInventory: mappers.ToStreamerModel(assessment.MainInventory.Inventory),
-		Name:          assessment.Name,
-		OrgID:         assessment.OrgID,
-		OrgName:       accountIdentity.Name,
-		OrgType:       accountIdentity.Type,
-		Username:      assessment.Username,
-		SourceType:    assessment.SourceType,
-		CreatedAt:     assessment.CreatedAt,
-		UpdatedAt:     assessment.UpdatedAt,
-	})
-	ceBytes, err := events.BuildCloudEvent(events.AssessmentCreatedEventType, payload)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.outbox.Insert(ctx, EventTypeKafka, ceBytes); err != nil {
-		return nil, err
+	if isCreate {
+		assessment, err := e.inner.GetAssessment(ctx, assessmentID)
+		if err != nil {
+			return err
+		}
+
+		payload := events.NewAssessmentCreatedPayload(events.AssessmentData{
+			ID:            assessment.ID.String(),
+			MainInventory: mappers.ToStreamerModel(assessment.MainInventory.Inventory),
+			Name:          assessment.Name,
+			OrgID:         assessment.OrgID,
+			OrgName:       accountIdentity.Name,
+			OrgType:       accountIdentity.Type,
+			Username:      assessment.Username,
+			SourceType:    assessment.SourceType,
+			CreatedAt:     assessment.CreatedAt,
+			UpdatedAt:     assessment.UpdatedAt,
+		})
+		ceBytes, err := events.BuildCloudEvent(events.AssessmentCreatedEventType, payload)
+		if err != nil {
+			return err
+		}
+		if err := e.outbox.Insert(ctx, EventTypeKafka, ceBytes); err != nil {
+			return err
+		}
 	}
 
 	if _, err := store.Commit(ctx); err != nil {
-		return nil, err
+		return err
 	}
 
-	return assessment, nil
+	return nil
 }
 
 func (e *EventAssessmentService) UpdateAssessment(ctx context.Context, id uuid.UUID, name *string) (*svcmodel.Assessment, error) {
