@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -353,6 +354,121 @@ func (a *AuthzAssessmentService) UnshareAssessment(ctx context.Context, id uuid.
 func (a *AuthzAssessmentService) AggregateInventories(ctx context.Context, assessmentID uuid.UUID, clusterIDs ...uuid.UUID) (svcmodel.AssessmentInventory, error) {
 	// TODO: Add authz when this method will be exposed
 	return a.inner.AggregateInventories(ctx, assessmentID, clusterIDs...)
+}
+
+func (a *AuthzAssessmentService) CreateTransaction(ctx context.Context, form mappers.TransactionCreateForm) (svcmodel.AssessmentTransaction, error) {
+	user := auth.MustHaveUser(ctx)
+	if user.Organization != form.OrgID || user.Username != form.Username {
+		return svcmodel.AssessmentTransaction{}, NewErrForbidden("assessment", form.AssessmentID.String())
+	}
+
+	if form.Operation == svcmodel.AssessmentUpdate.String() {
+		_, err := a.store.Assessment().Get(ctx, form.AssessmentID)
+		if errors.Is(err, store.ErrRecordNotFound) {
+			return svcmodel.AssessmentTransaction{}, NewErrAssessmentNotFound(form.AssessmentID)
+		}
+		if err != nil {
+			return svcmodel.AssessmentTransaction{}, fmt.Errorf("failed to get assessment: %w", err)
+		}
+
+		user := auth.MustHaveUser(ctx)
+		resource, err := a.store.Authz().GetPermissions(ctx, user.Username, model.NewAssessmentResource(form.AssessmentID.String()))
+		if err != nil {
+			return svcmodel.AssessmentTransaction{}, fmt.Errorf("failed to get assessment permissions: %w", err)
+		}
+		if !model.EditPermission.In(resource.Permissions) {
+			return svcmodel.AssessmentTransaction{}, NewErrForbidden("assessment", form.AssessmentID.String())
+		}
+	}
+
+	return a.inner.CreateTransaction(ctx, form)
+}
+
+func (a *AuthzAssessmentService) GetTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) (svcmodel.AssessmentTransaction, error) {
+	transaction, err := a.inner.GetTransaction(ctx, assessmentID, transactionID)
+	if err != nil {
+		return svcmodel.AssessmentTransaction{}, fmt.Errorf("failed to get transaction: %w", err)
+	}
+
+	user := auth.MustHaveUser(ctx)
+	if user.Organization != transaction.OrgID || user.Username != transaction.Username {
+		return svcmodel.AssessmentTransaction{}, NewErrForbidden("transaction", transaction.ID.String())
+	}
+	return transaction, nil
+}
+
+func (a *AuthzAssessmentService) ListTransactions(ctx context.Context, filter *AssessmentTransactionFilter) ([]svcmodel.AssessmentTransaction, error) {
+	user := auth.MustHaveUser(ctx)
+	var scopedFilter AssessmentTransactionFilter
+	if filter != nil {
+		scopedFilter = *filter
+	}
+	scopedFilter.orgID = &user.Organization
+	scopedFilter.username = &user.Username
+	return a.inner.ListTransactions(ctx, &scopedFilter)
+}
+
+func (a *AuthzAssessmentService) UpsertTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory svcmodel.AssessmentInventory) error {
+	transaction, err := a.GetTransaction(ctx, assessmentID, transactionID)
+	if err != nil {
+		return err
+	}
+
+	if transaction.Operation == svcmodel.AssessmentUpdate {
+		_, err := a.store.Assessment().Get(ctx, transaction.AssessmentID)
+		if errors.Is(err, store.ErrRecordNotFound) {
+			return NewErrAssessmentNotFound(transaction.AssessmentID)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get assessment: %w", err)
+		}
+
+		user := auth.MustHaveUser(ctx)
+		resource, err := a.store.Authz().GetPermissions(ctx, user.Username, model.NewAssessmentResource(transaction.AssessmentID.String()))
+		if err != nil {
+			return fmt.Errorf("failed to get assessment permissions: %w", err)
+		}
+		if !model.EditPermission.In(resource.Permissions) {
+			return NewErrForbidden("assessment", transaction.AssessmentID.String())
+		}
+	}
+
+	return a.inner.UpsertTransaction(ctx, assessmentID, transactionID, inventory)
+}
+
+func (a *AuthzAssessmentService) RollbackTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+	if _, err := a.GetTransaction(ctx, assessmentID, transactionID); err != nil {
+		return err
+	}
+	return a.inner.RollbackTransaction(ctx, assessmentID, transactionID)
+}
+
+func (a *AuthzAssessmentService) CommitTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+	transaction, err := a.GetTransaction(ctx, assessmentID, transactionID)
+	if err != nil {
+		return err
+	}
+
+	if transaction.Operation == svcmodel.AssessmentUpdate {
+		_, err := a.store.Assessment().Get(ctx, transaction.AssessmentID)
+		if errors.Is(err, store.ErrRecordNotFound) {
+			return NewErrAssessmentNotFound(transaction.AssessmentID)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to get assessment: %w", err)
+		}
+
+		user := auth.MustHaveUser(ctx)
+		resource, err := a.store.Authz().GetPermissions(ctx, user.Username, model.NewAssessmentResource(transaction.AssessmentID.String()))
+		if err != nil {
+			return fmt.Errorf("failed to get assessment permissions: %w", err)
+		}
+		if !model.EditPermission.In(resource.Permissions) {
+			return NewErrForbidden("assessment", transaction.AssessmentID.String())
+		}
+	}
+
+	return a.inner.CommitTransaction(ctx, assessmentID, transactionID)
 }
 
 func (a *AuthzAssessmentService) buildOwnerSharing(ctx context.Context, rels []model.Relationship) (*svcmodel.Sharing, error) {

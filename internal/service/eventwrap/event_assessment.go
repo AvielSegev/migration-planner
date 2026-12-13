@@ -258,3 +258,27 @@ func (e *EventAssessmentService) UnshareAssessment(ctx context.Context, id uuid.
 
 	return nil
 }
+
+func (e *EventAssessmentService) CreateTransaction(ctx context.Context, form mappers.TransactionCreateForm) (svcmodel.AssessmentTransaction, error) {
+	return e.inner.CreateTransaction(ctx, form)
+}
+
+func (e *EventAssessmentService) GetTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) (svcmodel.AssessmentTransaction, error) {
+	return e.inner.GetTransaction(ctx, assessmentID, transactionID)
+}
+
+func (e *EventAssessmentService) ListTransactions(ctx context.Context, filter *service.AssessmentTransactionFilter) ([]svcmodel.AssessmentTransaction, error) {
+	return e.inner.ListTransactions(ctx, filter)
+}
+
+func (e *EventAssessmentService) UpsertTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory svcmodel.AssessmentInventory) error {
+	return e.inner.UpsertTransaction(ctx, assessmentID, transactionID, inventory)
+}
+
+func (e *EventAssessmentService) RollbackTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+	return e.inner.RollbackTransaction(ctx, assessmentID, transactionID)
+}
+
+func (e *EventAssessmentService) CommitTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+	return e.inner.CommitTransaction(ctx, assessmentID, transactionID)
+}

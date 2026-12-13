@@ -11,19 +11,17 @@ import (
 	"github.com/kubev2v/migration-planner/internal/service/helpers"
 	"github.com/kubev2v/migration-planner/internal/service/mappers"
 	"github.com/kubev2v/migration-planner/internal/store"
-	storemodel "github.com/kubev2v/migration-planner/internal/store/model"
 	"github.com/kubev2v/migration-planner/pkg/log"
 )
 
 type AssessmentTransactionServicer interface {
-	Create(ctx context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error)
-	Get(ctx context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error)
-	List(ctx context.Context, filter *AssessmentTransactionFilter) ([]model.AssessmentTransaction, error)
-	Upsert(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory model.AssessmentInventory) error
-	Rollback(ctx context.Context, assessmentID, transactionID uuid.UUID) error
-	Commit(ctx context.Context, assessmentID, transactionID uuid.UUID) error
+	CreateTransaction(ctx context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error)
+	GetTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error)
+	ListTransactions(ctx context.Context, filter *AssessmentTransactionFilter) ([]model.AssessmentTransaction, error)
+	UpsertTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory model.AssessmentInventory) error
+	RollbackTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error
+	CommitTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error
 }
-
 type AssessmentTransactionService struct {
 	inner  AssessmentServicer
 	store  store.Store
@@ -38,7 +36,7 @@ func NewAssessmentTransactionService(inner AssessmentServicer, store store.Store
 	}
 }
 
-func (a *AssessmentTransactionService) Create(ctx context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error) {
+func (a *AssessmentTransactionService) CreateTransaction(ctx context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error) {
 	tracer := a.logger.WithContext(ctx).Operation("create_assessment_transaction").
 		WithUUID("assessment_id", form.AssessmentID).
 		WithString("assessment_name", form.AssessmentName).
@@ -102,7 +100,7 @@ func (a *AssessmentTransactionService) Create(ctx context.Context, form mappers.
 	return *transaction, nil
 }
 
-func (a *AssessmentTransactionService) Get(ctx context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error) {
+func (a *AssessmentTransactionService) GetTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error) {
 	transaction, err := a.store.Transaction().Get(ctx, transactionID)
 	if err != nil {
 		if errors.Is(err, store.ErrRecordNotFound) {
@@ -116,7 +114,7 @@ func (a *AssessmentTransactionService) Get(ctx context.Context, assessmentID, tr
 	return *transaction, nil
 }
 
-func (a *AssessmentTransactionService) List(ctx context.Context, filter *AssessmentTransactionFilter) ([]model.AssessmentTransaction, error) {
+func (a *AssessmentTransactionService) ListTransactions(ctx context.Context, filter *AssessmentTransactionFilter) ([]model.AssessmentTransaction, error) {
 	storeFilter := store.NewAssessmentTransactionQueryFilter()
 	if filter != nil {
 		if filter.orgID != nil {
@@ -138,8 +136,8 @@ func (a *AssessmentTransactionService) List(ctx context.Context, filter *Assessm
 	return transactions, nil
 }
 
-func (a *AssessmentTransactionService) Upsert(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory model.AssessmentInventory) error {
-	transaction, err := a.Get(ctx, assessmentID, transactionID)
+func (a *AssessmentTransactionService) UpsertTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory model.AssessmentInventory) error {
+	transaction, err := a.GetTransaction(ctx, assessmentID, transactionID)
 	if err != nil {
 		return err
 	}
@@ -154,13 +152,13 @@ func (a *AssessmentTransactionService) Upsert(ctx context.Context, assessmentID,
 	return a.store.Transaction().UpsertInventories(ctx, transactionID, inventory)
 }
 
-func (a *AssessmentTransactionService) Rollback(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+func (a *AssessmentTransactionService) RollbackTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
 	tracer := a.logger.WithContext(ctx).Operation("rollback_assessment_transaction").
 		WithUUID("assessment_id", assessmentID).
 		WithUUID("transaction_id", transactionID).
 		Build()
 
-	_, err := a.Get(ctx, assessmentID, transactionID)
+	_, err := a.GetTransaction(ctx, assessmentID, transactionID)
 	if err != nil {
 		return err
 	}
@@ -173,13 +171,13 @@ func (a *AssessmentTransactionService) Rollback(ctx context.Context, assessmentI
 	return nil
 }
 
-func (a *AssessmentTransactionService) Commit(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
+func (a *AssessmentTransactionService) CommitTransaction(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
 	tracer := a.logger.WithContext(ctx).Operation("commit_assessment_transaction").
 		WithUUID("assessment_id", assessmentID).
 		WithUUID("transaction_id", transactionID).
 		Build()
 
-	transaction, err := a.Get(ctx, assessmentID, transactionID)
+	transaction, err := a.GetTransaction(ctx, assessmentID, transactionID)
 	if err != nil {
 		return err
 	}
@@ -324,130 +322,4 @@ func (f *AssessmentTransactionFilter) ByAssessmentIDs(assessmentIDs ...uuid.UUID
 func (f *AssessmentTransactionFilter) ByAssessmentName(name string) *AssessmentTransactionFilter {
 	f.AssessmentName = name
 	return f
-}
-
-type AuthzAssessmentTransactionService struct {
-	AssessmentTransactionServicer
-	store store.Store
-}
-
-func NewAuthzAssessmentTransactionService(inner AssessmentTransactionServicer, store store.Store) *AuthzAssessmentTransactionService {
-	return &AuthzAssessmentTransactionService{AssessmentTransactionServicer: inner, store: store}
-}
-
-func (a *AuthzAssessmentTransactionService) Create(ctx context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error) {
-	user := auth.MustHaveUser(ctx)
-	if user.Organization != form.OrgID || user.Username != form.Username {
-		return model.AssessmentTransaction{}, NewErrForbidden("assessment", form.AssessmentID.String())
-	}
-
-	if model.AssessmentOperation(form.Operation) == model.AssessmentUpdate {
-		_, err := a.store.Assessment().Get(ctx, form.AssessmentID)
-		if errors.Is(err, store.ErrRecordNotFound) {
-			return model.AssessmentTransaction{}, NewErrAssessmentNotFound(form.AssessmentID)
-		}
-		if err != nil {
-			return model.AssessmentTransaction{}, fmt.Errorf("failed to get assessment: %w", err)
-		}
-		resource, err := a.store.Authz().GetPermissions(ctx, user.Username, storemodel.NewAssessmentResource(form.AssessmentID.String()))
-		if err != nil {
-			return model.AssessmentTransaction{}, fmt.Errorf("failed to get assessment permissions: %w", err)
-		}
-		if !storemodel.EditPermission.In(resource.Permissions) {
-			return model.AssessmentTransaction{}, NewErrForbidden("assessment", form.AssessmentID.String())
-		}
-	}
-
-	return a.AssessmentTransactionServicer.Create(ctx, form)
-}
-
-func (a *AuthzAssessmentTransactionService) Get(ctx context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error) {
-	transaction, err := a.AssessmentTransactionServicer.Get(ctx, assessmentID, transactionID)
-	if err != nil {
-		return model.AssessmentTransaction{}, err
-	}
-
-	user := auth.MustHaveUser(ctx)
-
-	if user.Organization != transaction.OrgID || user.Username != transaction.Username {
-		return model.AssessmentTransaction{}, NewErrForbidden("transaction", transaction.ID.String())
-	}
-
-	return transaction, nil
-}
-
-func (a *AuthzAssessmentTransactionService) List(ctx context.Context, filter *AssessmentTransactionFilter) ([]model.AssessmentTransaction, error) {
-	user := auth.MustHaveUser(ctx)
-	var scopedFilter AssessmentTransactionFilter
-	if filter != nil {
-		scopedFilter = *filter
-	}
-	scopedFilter.orgID = &user.Organization
-	scopedFilter.username = &user.Username
-	return a.AssessmentTransactionServicer.List(ctx, &scopedFilter)
-}
-
-func (a *AuthzAssessmentTransactionService) Upsert(ctx context.Context, assessmentID, transactionID uuid.UUID, inventory model.AssessmentInventory) error {
-	transaction, err := a.Get(ctx, assessmentID, transactionID)
-	if err != nil {
-		return err
-	}
-
-	user := auth.MustHaveUser(ctx)
-
-	if transaction.Operation == model.AssessmentUpdate {
-		_, err := a.store.Assessment().Get(ctx, assessmentID)
-		if errors.Is(err, store.ErrRecordNotFound) {
-			return NewErrAssessmentNotFound(assessmentID)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to get assessment: %w", err)
-		}
-
-		resource, err := a.store.Authz().GetPermissions(ctx, user.Username, storemodel.NewAssessmentResource(assessmentID.String()))
-		if err != nil {
-			return fmt.Errorf("failed to get assessment permissions: %w", err)
-		}
-		if !storemodel.EditPermission.In(resource.Permissions) {
-			return NewErrForbidden("assessment", assessmentID.String())
-		}
-	}
-
-	return a.AssessmentTransactionServicer.Upsert(ctx, assessmentID, transactionID, inventory)
-}
-
-func (a *AuthzAssessmentTransactionService) Rollback(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
-	if _, err := a.Get(ctx, assessmentID, transactionID); err != nil {
-		return err
-	}
-	return a.AssessmentTransactionServicer.Rollback(ctx, assessmentID, transactionID)
-}
-
-func (a *AuthzAssessmentTransactionService) Commit(ctx context.Context, assessmentID, transactionID uuid.UUID) error {
-	transaction, err := a.Get(ctx, assessmentID, transactionID)
-	if err != nil {
-		return err
-	}
-
-	user := auth.MustHaveUser(ctx)
-
-	if transaction.Operation == model.AssessmentUpdate {
-		_, err := a.store.Assessment().Get(ctx, assessmentID)
-		if errors.Is(err, store.ErrRecordNotFound) {
-			return NewErrAssessmentNotFound(assessmentID)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to get assessment: %w", err)
-		}
-
-		resource, err := a.store.Authz().GetPermissions(ctx, user.Username, storemodel.NewAssessmentResource(assessmentID.String()))
-		if err != nil {
-			return fmt.Errorf("failed to get assessment permissions: %w", err)
-		}
-		if !storemodel.EditPermission.In(resource.Permissions) {
-			return NewErrForbidden("assessment", assessmentID.String())
-		}
-	}
-
-	return a.AssessmentTransactionServicer.Commit(ctx, assessmentID, transactionID)
 }

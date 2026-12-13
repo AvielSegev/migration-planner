@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"context"
-
 	"github.com/google/uuid"
 	"github.com/kubev2v/migration-planner/internal/config"
 	"github.com/kubev2v/migration-planner/internal/model"
@@ -24,8 +23,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 	var (
 		s              store.Store
 		db             *gorm.DB
-		svc            service.AssessmentTransactionServicer
-		assessments    service.AssessmentServicer
+		svc            service.AssessmentServicer
 		form           mappers.TransactionCreateForm
 		assessmentForm mappers.AssessmentCreateForm
 		ctx            context.Context
@@ -40,9 +38,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 		DeferCleanup(s.Close)
 
 		accounts := service.NewAccountsService(s, nil)
-		innerAssessment := service.NewAssessmentService(s, nil, accounts)
-		assessments = service.NewAuthzAssessmentService(innerAssessment, s, accounts)
-		svc = service.NewAuthzAssessmentTransactionService(service.NewAssessmentTransactionService(innerAssessment, s), s)
+		svc = service.NewAuthzAssessmentService(service.NewAssessmentService(s, nil, accounts), s, accounts)
 	})
 
 	BeforeEach(func() {
@@ -83,11 +79,11 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 
 	Context("opening a transaction", func() {
 		It("persists the requested assessment ID and owner names", func() {
-			draft, err := svc.Create(ctx, form)
+			draft, err := svc.CreateTransaction(ctx, form)
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(draft.ID).NotTo(Equal(uuid.Nil))
-			stored, err := svc.Get(ctx, form.AssessmentID, draft.ID)
+			stored, err := svc.GetTransaction(ctx, form.AssessmentID, draft.ID)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(stored.OwnerFirstName).To(Equal(form.OwnerFirstName))
 			Expect(stored.OwnerLastName).To(Equal(form.OwnerLastName))
@@ -97,17 +93,17 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 			func(operation model.AssessmentOperation) {
 				form.Operation = operation.String()
 				if operation == model.AssessmentUpdate {
-					_, err := assessments.CreateAssessment(ctx, assessmentForm)
+					_, err := svc.CreateAssessment(ctx, assessmentForm)
 					Expect(err).NotTo(HaveOccurred())
 				}
-				opened, err := svc.Create(ctx, form)
+				opened, err := svc.CreateTransaction(ctx, form)
 				Expect(err).NotTo(HaveOccurred())
 				retry := form
 				if operation == model.AssessmentCreate {
 					retry.AssessmentID = uuid.New()
 				}
 
-				reused, err := svc.Create(ctx, retry)
+				reused, err := svc.CreateTransaction(ctx, retry)
 
 				Expect(err).NotTo(HaveOccurred())
 				Expect(reused.ID).To(Equal(opened.ID))
@@ -118,10 +114,10 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 		)
 
 		It("returns a name conflict when the assessment is already published", func() {
-			_, err := assessments.CreateAssessment(ctx, assessmentForm)
+			_, err := svc.CreateAssessment(ctx, assessmentForm)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = svc.Create(ctx, form)
+			_, err = svc.CreateTransaction(ctx, form)
 
 			Expect(err).To(BeAssignableToTypeOf(&service.ErrDuplicateKey{}))
 		})
@@ -129,17 +125,17 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 
 	Context("authorization", func() {
 		It("returns not found when the transaction belongs to another assessment", func() {
-			draft, err := svc.Create(ctx, form)
+			draft, err := svc.CreateTransaction(ctx, form)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = svc.Get(ctx, uuid.New(), draft.ID)
+			_, err = svc.GetTransaction(ctx, uuid.New(), draft.ID)
 
 			Expect(err).To(BeAssignableToTypeOf(&service.ErrResourceNotFound{}))
 		})
 
 		DescribeTable("get rejects access to another caller's draft",
 			func(username, orgID string) {
-				draft, err := svc.Create(ctx, form)
+				draft, err := svc.CreateTransaction(ctx, form)
 				Expect(err).NotTo(HaveOccurred())
 				if username == "" {
 					username = form.Username
@@ -148,7 +144,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 					orgID = form.OrgID
 				}
 
-				_, err = svc.Get(ctxWithUser(username, orgID), draft.AssessmentID, draft.ID)
+				_, err = svc.GetTransaction(ctxWithUser(username, orgID), draft.AssessmentID, draft.ID)
 
 				Expect(err).To(BeAssignableToTypeOf(&service.ErrForbidden{}))
 			},
@@ -157,7 +153,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 		)
 
 		It("lists only the caller's drafts, even when other drafts match the assessment filters", func() {
-			draft, err := svc.Create(ctx, form)
+			draft, err := svc.CreateTransaction(ctx, form)
 			Expect(err).NotTo(HaveOccurred())
 			otherUser, otherOrg := form, form
 			otherUser.AssessmentID, otherUser.Username = uuid.New(), "other"
@@ -168,7 +164,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			filter := service.NewAssessmentTransactionFilter().ByAssessmentName(form.AssessmentName)
 
-			drafts, err := svc.List(ctx, filter)
+			drafts, err := svc.ListTransactions(ctx, filter)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(drafts).To(HaveLen(1))
@@ -177,7 +173,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 
 		It("rejects viewer to open a transaction for shared assessment", func() {
 			assessmentForm.Username = "assessment-owner"
-			_, err := assessments.CreateAssessment(ctxWithUser(assessmentForm.Username, form.OrgID), assessmentForm)
+			_, err := svc.CreateAssessment(ctxWithUser(assessmentForm.Username, form.OrgID), assessmentForm)
 			Expect(err).NotTo(HaveOccurred())
 			updates := store.NewRelationshipBuilder().
 				With(storemodel.NewAssessmentResource(form.AssessmentID.String()), storemodel.ViewerRelation, storemodel.NewUserSubject(form.Username)).
@@ -185,15 +181,15 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 			Expect(s.Authz().WriteRelationships(ctx, updates)).To(Succeed())
 
 			form.Operation = model.AssessmentUpdate.String()
-			_, err = svc.Create(ctx, form)
+			_, err = svc.CreateTransaction(ctx, form)
 			Expect(err).To(BeAssignableToTypeOf(&service.ErrForbidden{}))
 		})
 
 		It("rechecks edit permission when committing an update", func() {
-			_, err := assessments.CreateAssessment(ctx, assessmentForm)
+			_, err := svc.CreateAssessment(ctx, assessmentForm)
 			Expect(err).NotTo(HaveOccurred())
 			form.Operation = model.AssessmentUpdate.String()
-			draft, err := svc.Create(ctx, form)
+			draft, err := svc.CreateTransaction(ctx, form)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(s.Transaction().UpsertInventories(ctx, draft.ID,
 				model.NewAssessmentInventory(uuid.New(), draft.AssessmentID, "vc-1", model.InventoryVersionV2, true, model.Inventory{
@@ -211,17 +207,17 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 				Build()
 			Expect(s.Authz().WriteRelationships(ctx, viewerUpdates)).To(Succeed())
 
-			err = svc.Commit(ctx, draft.AssessmentID, draft.ID)
+			err = svc.CommitTransaction(ctx, draft.AssessmentID, draft.ID)
 
 			Expect(err).To(BeAssignableToTypeOf(&service.ErrForbidden{}))
-			_, err = svc.Get(ctx, draft.AssessmentID, draft.ID)
+			_, err = svc.GetTransaction(ctx, draft.AssessmentID, draft.ID)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 
 	Context("committing a draft", func() {
 		It("publishes the owner names and aggregated inventories and deletes the create draft", func() {
-			draft, err := svc.Create(ctx, form)
+			draft, err := svc.CreateTransaction(ctx, form)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(s.Transaction().UpsertInventories(ctx, draft.ID,
 				model.NewAssessmentInventory(uuid.New(), draft.AssessmentID, "vc-1", model.InventoryVersionV2, true, model.Inventory{
@@ -240,9 +236,9 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 				}),
 			)).To(Succeed())
 
-			Expect(svc.Commit(ctx, draft.AssessmentID, draft.ID)).To(Succeed())
+			Expect(svc.CommitTransaction(ctx, draft.AssessmentID, draft.ID)).To(Succeed())
 
-			published, err := s.Assessment().Get(ctx, draft.AssessmentID)
+			published, err := svc.GetAssessment(ctx, draft.AssessmentID)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(published.OwnerFirstName).To(HaveValue(Equal(form.OwnerFirstName)))
 			Expect(published.OwnerLastName).To(HaveValue(Equal(form.OwnerLastName)))
@@ -276,11 +272,11 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 			})
 			assessmentForm.MainInventory = main
 			assessmentForm.SubsetInventories = []model.AssessmentInventory{old, untouched}
-			_, err := assessments.CreateAssessment(ctx, assessmentForm)
+			_, err := svc.CreateAssessment(ctx, assessmentForm)
 			Expect(err).NotTo(HaveOccurred())
 
 			form.Operation = model.AssessmentUpdate.String()
-			draft, err := svc.Create(ctx, form)
+			draft, err := svc.CreateTransaction(ctx, form)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(s.Transaction().UpsertInventories(ctx, draft.ID,
 				model.NewAssessmentInventory(uuid.New(), draft.AssessmentID, "vc-1", model.InventoryVersionV2, true, model.Inventory{
@@ -299,7 +295,7 @@ var _ = Describe("assessment transaction service", Ordered, func() {
 				}),
 			)).To(Succeed())
 
-			Expect(svc.Commit(ctx, draft.AssessmentID, draft.ID)).To(Succeed())
+			Expect(svc.CommitTransaction(ctx, draft.AssessmentID, draft.ID)).To(Succeed())
 
 			published, err := s.Assessment().Get(ctx, draft.AssessmentID)
 			Expect(err).NotTo(HaveOccurred())

@@ -32,7 +32,7 @@ const (
 )
 
 type assessmentTransactionHandlerStub struct {
-	service.AssessmentTransactionServicer
+	*assessmentV2ServiceStub
 	draft     model.AssessmentTransaction
 	form      mappers.TransactionCreateForm
 	err       error
@@ -41,29 +41,29 @@ type assessmentTransactionHandlerStub struct {
 	rollbacks int
 }
 
-func (s *assessmentTransactionHandlerStub) Create(_ context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error) {
+func (s *assessmentTransactionHandlerStub) CreateTransaction(_ context.Context, form mappers.TransactionCreateForm) (model.AssessmentTransaction, error) {
 	s.form = form
 	return s.draft, s.err
 }
 
-func (s *assessmentTransactionHandlerStub) Get(_ context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error) {
+func (s *assessmentTransactionHandlerStub) GetTransaction(_ context.Context, assessmentID, transactionID uuid.UUID) (model.AssessmentTransaction, error) {
 	Expect(assessmentID).To(Equal(s.draft.AssessmentID))
 	Expect(transactionID).To(Equal(s.draft.ID))
 	return s.draft, s.err
 }
 
-func (s *assessmentTransactionHandlerStub) List(_ context.Context, filter *service.AssessmentTransactionFilter) ([]model.AssessmentTransaction, error) {
+func (s *assessmentTransactionHandlerStub) ListTransactions(_ context.Context, filter *service.AssessmentTransactionFilter) ([]model.AssessmentTransaction, error) {
 	return s.list(filter), s.err
 }
 
-func (s *assessmentTransactionHandlerStub) Commit(_ context.Context, assessmentID, transactionID uuid.UUID) error {
+func (s *assessmentTransactionHandlerStub) CommitTransaction(_ context.Context, assessmentID, transactionID uuid.UUID) error {
 	Expect(assessmentID).To(Equal(s.draft.AssessmentID))
 	Expect(transactionID).To(Equal(s.draft.ID))
 	s.commits++
 	return s.err
 }
 
-func (s *assessmentTransactionHandlerStub) Rollback(_ context.Context, assessmentID, transactionID uuid.UUID) error {
+func (s *assessmentTransactionHandlerStub) RollbackTransaction(_ context.Context, assessmentID, transactionID uuid.UUID) error {
 	Expect(assessmentID).To(Equal(s.draft.AssessmentID))
 	Expect(transactionID).To(Equal(s.draft.ID))
 	s.rollbacks++
@@ -138,6 +138,7 @@ var _ = Describe("assessment transaction handler", func() {
 		}
 		assessments = &assessmentV2ServiceStub{assessment: assessment}
 		transactions = &assessmentTransactionHandlerStub{
+			assessmentV2ServiceStub: assessments,
 			draft: model.AssessmentTransaction{
 				ID:             uuid.New(),
 				AssessmentID:   assessment.ID,
@@ -157,8 +158,7 @@ var _ = Describe("assessment transaction handler", func() {
 			"append": {http.MethodPut, transactionPath, ""},
 		}
 		router = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h := handlers.NewServiceHandler(nil, assessments, jobService, nil, nil, nil, nil, nil).
-				WithTransactionService(transactions)
+			h := handlers.NewServiceHandler(nil, transactions, jobService, nil, nil, nil, nil, nil)
 			server.Handler(server.NewStrictHandler(h, nil)).
 				ServeHTTP(w, r.WithContext(auth.NewTokenContext(r.Context(), user)))
 		})

@@ -30,6 +30,7 @@ type AssessmentServicer interface {
 	ShareAssessment(ctx context.Context, id uuid.UUID) error
 	UnshareAssessment(ctx context.Context, id uuid.UUID) error
 	AggregateInventories(ctx context.Context, assessmentID uuid.UUID, clusterIDs ...uuid.UUID) (svcmodel.AssessmentInventory, error)
+	AssessmentTransactionServicer
 }
 
 const (
@@ -39,19 +40,25 @@ const (
 )
 
 type AssessmentService struct {
+	AssessmentTransactionServicer
 	store        store.Store
 	opaValidator *opa.Validator
 	accountsSvc  *AccountsService
 	logger       *log.StructuredLogger
 }
 
-func NewAssessmentService(store store.Store, opaValidator *opa.Validator, accountsSvc *AccountsService) *AssessmentService {
-	return &AssessmentService{
+// NewAssessmentService applies decorators before wiring transaction operations so
+// commits publish assessments through the decorated service.
+func NewAssessmentService(store store.Store, opaValidator *opa.Validator, accountsSvc *AccountsService) AssessmentServicer {
+	assessment := &AssessmentService{
 		store:        store,
 		opaValidator: opaValidator,
 		accountsSvc:  accountsSvc,
 		logger:       log.NewDebugLogger("assessment_service"),
 	}
+	var svc AssessmentServicer = assessment
+	assessment.AssessmentTransactionServicer = NewAssessmentTransactionService(svc, store)
+	return svc
 }
 
 func (as *AssessmentService) ListAssessments(ctx context.Context, filter *AssessmentFilter) ([]svcmodel.AssessmentSummary, error) {

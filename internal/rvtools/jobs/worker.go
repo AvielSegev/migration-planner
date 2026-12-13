@@ -99,7 +99,7 @@ func (w *RVToolsWorker) Work(ctx context.Context, job *river.Job[model.RVToolsJo
 		Organization: job.Args.OrgID,
 		Username:     job.Args.Username,
 	})
-	if err := w.transactionSvc.Upsert(uploadCtx,
+	if err := w.transactionSvc.UpsertTransaction(uploadCtx,
 		job.Args.AssessmentID,
 		job.Args.TransactionID,
 		inv,
